@@ -13,7 +13,6 @@
 	   - RuneLite needs this headroom: the default memory cap is too small once the
 	     client loads.
 	-->
-	<key>com.apple.developer.kernel.increased-memory-limit</key>
-	<true/>
+	
 </dict>
 </plist>

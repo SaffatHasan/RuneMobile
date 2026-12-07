@@ -1,6 +1,6 @@
 name: RuneMobile
 options:
-  bundleIdPrefix: dev.audaro
+  bundleIdPrefix: dev.saffathasan
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -21,6 +21,7 @@ settings:
     ENABLE_BITCODE: NO
     SWIFT_VERSION: "5.0"
     CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_ENABLE_MODULES: YES
     # OpenGLES is deprecated-since-iOS-12 (Apple pushes Metal) but works on iOS 26. Silence the deprecation
     # warnings target-wide so real warnings stay visible (used by the EAGL fallback backend + the GLRecon recon).
     # RC_BACKEND_ANGLE=1 selects the Phase A1 MetalANGLE/EGL backend in Route C (clip_control depth fix + MSAA);
@@ -75,6 +76,14 @@ targets:
       # WKWebView for the on-device Jagex login (JagexLoginSpikeViewController).
       - sdk: WebKit.framework
       - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: UserNotifications.framework
+      - sdk: Photos.framework
+      - sdk: SafariServices.framework
+      - sdk: CoreText.framework
+      - sdk: CoreGraphics.framework
       # Picture-in-Picture + background keepalive: AVKit (AVPictureInPictureController),
       # AVFoundation (AVSampleBufferDisplayLayer + AVAudioSession/Engine), CoreMedia/CoreVideo
       # (CMSampleBuffer/CVPixelBuffer frame plumbing).
@@ -118,7 +127,9 @@ targets:
             - "$(inherited)"
             - "GLES_SILENCE_DEPRECATION=1"
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.audaro.runemobile
+        PRODUCT_BUNDLE_IDENTIFIER: dev.saffathasan.duotest
+        PRODUCT_NAME: RuneMobile
+        OTHER_LDFLAGS: ["$(inherited)", "-framework", "QuartzCore"]
         # Default/Release plist: the hardened one (no file-sharing). Debug overrides to Info-Debug.plist above.
         INFOPLIST_FILE: RuneMobile/Info.plist
         CODE_SIGN_ENTITLEMENTS: RuneMobile/RuneMobile.entitlements
