@@ -1,0 +1,132 @@
+# iOS + Android compile check — build-only, no signing, no release, no deploy.
+#
+# Runs on every push and every pull request, INCLUDING on forks. There is
+# deliberately no `repository_id` gate like CI.yml's — a fork push must get a
+# green/red build so the workflow can be verified by pushing to the fork.
+#
+# Two jobs, both compile-only:
+#   ios      macOS: stage the iOS JRE + jars, generate the Xcode project, build the
+#            RuneMobile target (Debug, generic iOS, no code signing).
+#   android  Ubuntu: set up JDK 21 + Android SDK, build the Android app
+#            (assembleDebug). The Android Gradle build self-stages its JRE + jars
+#            via :app:stageBootAssets (preBuild), so no manual staging is needed.
+#
+# The iOS JRE is fetched from the UPSTREAM repo's `ios-jre-dep` release asset
+# (audaro/runemobile) — the fork has no such release, and the asset is SHA-pinned
+# (IOS_JRE_SHA256), so a different file is refused. The JRE is a build input, not
+# a secret; fetching it from the public upstream release is the same dependency
+# the release pipeline has (release-hosted.yml fetches it from its own repo).
+#
+# Actions are pinned to full commit SHAs (not mutable tags), following CI.yml.
+
+name: iOS and Android compile check
+
+on: [push, pull_request]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    env:
+      # sha256 of the upstream ios-jre-dep asset (jre.tar.gz). Same pin as
+      # .github/workflows/release-hosted.yml. Its contents become native code in
+      # the app, and a release asset can be replaced in place, so the build
+      # refuses any other file.
+      IOS_JRE_SHA256: 421ce7afad50355cc4a92ac89cd655bd7e384784429de3472b3150988a583706
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Select Xcode 16.4
+        # The project is proven to build with Xcode 16.4 (the local dev Mac).
+        # macos-15 ships several Xcodes; pin 16.4 explicitly so a runner-image
+        # update cannot silently move the build to a different SDK.
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          gradle-version: wrapper
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Fetch the iOS JRE build dependency
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download ios-jre-dep --repo audaro/runemobile --pattern 'jre.tar.gz' --output "$RUNNER_TEMP/jre.tar.gz"
+          echo "$IOS_JRE_SHA256  $RUNNER_TEMP/jre.tar.gz" | shasum -a 256 -c -
+          mkdir -p ios/dev-tools/jre
+          tar xzf "$RUNNER_TEMP/jre.tar.gz" -C ios/dev-tools/jre --strip-components=1
+          [ -f ios/dev-tools/jre/lib/server/libjvm.dylib ] || { echo "::error::ios/dev-tools/jre has no lib/server/libjvm.dylib after extraction"; exit 1; }
+
+      - name: Stage the iOS jars
+        # Same order as ios/README.md (and tools/ci/build-release-artifacts.sh).
+        # check-staged-jar.sh (an Xcode pre-build phase) gates the build on the
+        # staged iOS variant, so a missed step fails here, not at runtime.
+        run: |
+          set -euo pipefail
+          rm -f ios/app/jvm-resources/*.jar
+          ./gradlew --no-daemon --console=plain :client:shadowJar
+          ( cd ios/dev-tools/gpu-routec && JAVA_HOME="$JAVA_HOME" ./stage-ios-gpu-jar.sh )
+          ( cd ios/dev-tools/gpu-zone && JAVA_HOME="$JAVA_HOME" ./stage-ios-zone-jar.sh )
+          ( cd ios/app && JAVA_HOME="$JAVA_HOME" ./build-probes.sh )
+          ( cd ios/dev-tools/gpu-routec/l1 && JAVA_HOME="$JAVA_HOME" ./build-l1-probe.sh )
+          for j in client-shaded.jar client-rlhd.jar probes.jar routec-l1.jar; do
+            [ -f "ios/app/jvm-resources/$j" ] || { echo "::error::staged jar missing: $j"; exit 1; }
+          done
+
+      - name: Generate the Xcode project
+        run: ( cd ios/app && xcodegen generate )
+
+      - name: Build iOS (Debug, no signing)
+        # Compile check only: Debug, generic iOS destination, no code signing.
+        # The resign-jre.sh post-build phase no-ops when signing is disabled.
+        run: |
+          xcodebuild -project ios/app/RuneMobile.xcodeproj -scheme RuneMobile \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 21
+        # Android needs JDK 21 for Gradle/AGP (android/README.md).
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          # Override the action's default `packages: tools platform-tools`. Google
+          # delisted the obsolete `tools` package, so sdkmanager exits 1 on it.
+          # Gradle resolves the build-tools and platform it wants on its own.
+          # (Same fix as release-hosted.yml.)
+          packages: platform-tools
+
+      - name: Build Android (assembleDebug)
+        # :app:stageBootAssets runs first via preBuild and self-stages the JRE +
+        # jars, so no manual staging is needed. assembleDebug (not assembleRelease)
+        # is the compile check: no keystore, no signing, debug key only.
+        run: ( cd android && ./gradlew --no-daemon --console=plain :app:assembleDebug )
