@@ -3,6 +3,8 @@
 # Runs on every push and every pull request, INCLUDING on forks. There is
 # deliberately no `repository_id` gate like CI.yml's — a fork push must get a
 # green/red build so the workflow can be verified by pushing to the fork.
+# Docs-only changes are skipped (paths-ignore) so a .md edit does not burn
+# a macOS runner + an Android build.
 #
 # Two jobs, both compile-only:
 #   ios      macOS: stage the iOS JRE + jars, generate the Xcode project, build the
@@ -16,12 +18,18 @@
 # (IOS_JRE_SHA256), so a different file is refused. The JRE is a build input, not
 # a secret; fetching it from the public upstream release is the same dependency
 # the release pipeline has (release-hosted.yml fetches it from its own repo).
+# The extracted JRE is cached (actions/cache, keyed on the SHA pin) so repeat
+# runs skip the 89MB download; the fetch step runs only on a cache miss.
 #
 # Actions are pinned to full commit SHAs (not mutable tags), following CI.yml.
 
 name: iOS and Android compile check
 
-on: [push, pull_request]
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,6 +41,7 @@ permissions:
 jobs:
   ios:
     runs-on: macos-15
+    timeout-minutes: 45
     env:
       # sha256 of the upstream ios-jre-dep asset (jre.tar.gz). Same pin as
       # .github/workflows/release-hosted.yml. Its contents become native code in
@@ -63,9 +72,30 @@ jobs:
           gradle-version: wrapper
 
       - name: Install xcodegen
-        run: brew install xcodegen
+        # Faster than `brew install xcodegen` (no Homebrew update + install).
+        # Prebuilt 2.49.0 binary from the XcodeGen release (same version proven
+        # on the local dev Mac). The zip extracts to xcodegen/bin/xcodegen.
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 755 "$RUNNER_TEMP/xcodegen/bin/xcodegen" "$RUNNER_TEMP/bin/xcodegen"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/xcodegen" --version
+
+      - name: Cache the iOS JRE
+        id: cache-ios-jre
+        # The JRE tarball is 89MB; cache the extracted directory keyed on the
+        # SHA pin so repeat runs skip the download. The pin changing is the
+        # only thing that invalidates it.
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ios/dev-tools/jre
+          key: ios-jre-${{ env.IOS_JRE_SHA256 }}
 
       - name: Fetch the iOS JRE build dependency
+        if: steps.cache-ios-jre.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -75,6 +105,13 @@ jobs:
           mkdir -p ios/dev-tools/jre
           tar xzf "$RUNNER_TEMP/jre.tar.gz" -C ios/dev-tools/jre --strip-components=1
           [ -f ios/dev-tools/jre/lib/server/libjvm.dylib ] || { echo "::error::ios/dev-tools/jre has no lib/server/libjvm.dylib after extraction"; exit 1; }
+
+      - name: Verify the iOS JRE is present
+        # Runs on cache hit and cache miss: on a miss the fetch step already
+        # checked, but on a hit a bad cache entry must fail loudly here
+        # instead of breaking jar staging / xcodebuild later.
+        run: |
+          [ -f ios/dev-tools/jre/lib/server/libjvm.dylib ] || { echo "::error::ios/dev-tools/jre has no lib/server/libjvm.dylib (bad cache entry, or fetch skipped)"; exit 1; }
 
       - name: Stage the iOS jars
         # Same order as ios/README.md (and tools/ci/build-release-artifacts.sh).
@@ -105,6 +142,7 @@ jobs:
 
   android:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -115,6 +153,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+
+      - name: Setup Gradle
+        # Same as the iOS job: caches the Gradle distribution + dependencies
+        # so repeat runs do not re-download them.
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          gradle-version: wrapper
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
