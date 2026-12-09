@@ -2007,6 +2007,25 @@ public final class MobileUiBridge
 		return true;
 	}
 
+	/**
+	 * Whether the Camera plugin's pitch relaxer should be in effect: the plugin is started AND its
+	 * "Expand pitch limit" config is on. Both, matching desktop -- with the plugin off its
+	 * copyConfigs() never runs, so a stale config value alone does not relax pitch. There is no
+	 * client getter for the relaxer state, so the mobile camera drag reads this instead.
+	 */
+	static boolean cameraPitchRelaxed()
+	{
+		final PluginManager pm = pluginManager;
+		final ConfigManager cm = configManager;
+		if (pm == null || cm == null)
+		{
+			return false;
+		}
+		final Plugin camera = pluginByClassName("net.runelite.client.plugins.camera.CameraPlugin");
+		return camera != null && pm.isPluginActive(camera)
+			&& "true".equals(cm.getConfiguration("zoom", "relaxCameraPitch"));
+	}
+
 	/** Raw read of a stored config value (null if unset). Used by RLHDStarter's first-launch defaults sentinel. */
 	public static String getConfig(String group, String key)
 	{

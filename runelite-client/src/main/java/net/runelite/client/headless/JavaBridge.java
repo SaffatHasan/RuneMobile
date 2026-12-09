@@ -380,6 +380,11 @@ public final class JavaBridge
 	private static final float PITCH_UNITS_PER_PX = 9.6f;  // 1.2 * 8
 	private static final int PITCH_MIN = 1024;             // RS camera-pitch clamp (normal range, JAU14: 128 * 8)
 	private static final int PITCH_MAX = 3064;             // 383 * 8
+	// Camera plugin "Expand pitch limit" bounds: the full pitch quadrant (512 old units = 90 deg, x8).
+	// The drag below is read-modify-write on the target, so the clamp is widened rather than dropped --
+	// an unbounded target could accumulate far past the limit and need a huge reverse drag to return.
+	private static final int PITCH_MIN_RELAXED = 0;
+	private static final int PITCH_MAX_RELAXED = 4096;
 	private static float yawRemainder;
 	private static float pitchRemainder;
 	// Held camera turn (an arrow button down), as the same raw PIXEL rate a drag delivers -- per SECOND, not per
@@ -2350,9 +2355,14 @@ public final class JavaBridge
 		pitchRemainder = pitchF - pitchStep;
 		if (pitchStep != 0)
 		{
-			// Drag down -> camera tilts down (pitch decreases toward the horizon).
+			// Drag down -> camera tilts down (pitch decreases toward the horizon). The Camera plugin's
+			// pitch relaxer only widens the gamepack's input clamp, which this direct target write
+			// bypasses, so the clamp here must widen with it or the toggle has no effect.
+			final boolean relaxed = MobileUiBridge.cameraPitchRelaxed();
 			int p = c.getCameraPitchTarget() - pitchStep;
-			p = Math.max(PITCH_MIN, Math.min(PITCH_MAX, p));
+			p = relaxed
+				? Math.max(PITCH_MIN_RELAXED, Math.min(PITCH_MAX_RELAXED, p))
+				: Math.max(PITCH_MIN, Math.min(PITCH_MAX, p));
 			c.setCameraPitchTarget(p);
 		}
 	}
