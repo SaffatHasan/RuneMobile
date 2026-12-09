@@ -1242,6 +1242,8 @@ static NSString *const kRMDebugPipOffKey = @"RMDebugPipOff";
     // audio in case the session was interrupted while away.
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onWillEnterForeground)
                                                  name:UIApplicationWillEnterForegroundNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onDidBecomeActive)
+                                                 name:UIApplicationDidBecomeActiveNotification object:nil];
     // The one ending iOS tells us about, for the residency record.
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onWillTerminate)
@@ -3812,6 +3814,16 @@ static const int kCamPitchPxPerSec = 200;
     [self setNeedsStatusBarAppearanceUpdate];
     [self setNeedsUpdateOfHomeIndicatorAutoHidden];
     [self appendLine:@"[shell] foregrounded -> background pump stopped"];
+}
+
+- (void)onDidBecomeActive {
+    // Foregrounding by app icon / app switcher (not the PiP restore button) leaves PiP
+    // running over the foregrounded app. Stop it once the app is fully active so
+    // full-screen resumes; DidStop re-arms PiP for the next background.
+    if (self.pipController && self.pipController.isPictureInPictureActive) {
+        [self appendLine:@"[pip] foregrounded while PiP active - stopping PiP"];
+        [self.pipController stopPictureInPicture];
+    }
 }
 
 // Read listPlugins() once, parse the JSON array, sort by name, reload the table.
@@ -8672,7 +8684,14 @@ static CGRect mapRectFromArr(NSArray *a) {
 }
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pc {
-    [self appendLine:@"[pip] stopped"];
+    // Auto-restore: the controller stays alive, but the next background only auto-starts PiP if
+    // the layer is visibly playing inline (possible=YES). Kick the feed so the layer resumes
+    // inline playback promptly instead of waiting for the next display tick.
+    [self appendLine:[NSString stringWithFormat:
+                                   @"[pip] stopped - re-arming (possible=%d layerStatus=%ld fedSeq=%d)",
+                                   (int)pc.isPictureInPicturePossible,
+                                   (long)self.pipLayer.sampleBufferRenderer.status, [JVMLauncher pipFeedSeq]]];
+    if (!self.gpuPresent) [self pipPumpFrame];   // direct present: the bridge feeds the layer
 }
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pc failedToStartPictureInPictureWithError:(NSError *)error {
@@ -8681,7 +8700,19 @@ static CGRect mapRectFromArr(NSArray *a) {
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pc
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:(void (^)(BOOL))completionHandler {
-    completionHandler(YES);   // the game UI never left — nothing to restore
+    // Maximized from PiP: the window may have changed size while backgrounded (fold/unfold,
+    // rotation), so re-sync the game view + PiP layer frame before the PiP window dismisses.
+    // viewDidLayoutSubviews keeps the frame in sync on the next layout pass, but do it here so
+    // the restored full-screen view is correct on the first frame, not the next tick.
+    [self.view layoutIfNeeded];
+    if (self.pipLayer && !CGRectEqualToRect(self.pipLayer.frame, self.screen.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.pipLayer.frame = self.screen.bounds;
+        [CATransaction commit];
+    }
+    [self appendLine:@"[pip] maximized - game view restored to full-screen"];
+    completionHandler(YES);
 }
 
 #pragma mark - Touch -> AWT bridge (Phase 5 control scheme)
